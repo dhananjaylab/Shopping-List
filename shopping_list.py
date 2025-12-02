@@ -5,7 +5,7 @@ from isoweek import Week
 
 
 #---BUILT-IN PYTHON MODULES
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 import calendar
 from pprint import pprint
 import uuid
@@ -36,14 +36,41 @@ hide_st_style = """<style>
 st.markdown(hide_st_style, unsafe_allow_html=True)
 
 
+# --- Utilities ---
+def safe_rerun():
+    """Safely trigger Streamlit rerun, handling environments where the API name differs.
+
+    Streamlit historically used 'experimental_rerun'. If it's not available, try 'rerun' or
+    fall back to a session_state toggle as a no-op that causes reactive elements to update.
+    """
+    # Try calling the experimental rerun, fallback to other options.
+    try:
+        try:
+            st.experimental_rerun()
+            return
+        except AttributeError:
+            pass
+        try:
+            st.rerun()
+            return
+        except AttributeError:
+            pass
+        # Toggle a sentinel in session state to force an app re-evaluation
+        st.session_state['_rerun_signal'] = not st.session_state.get('_rerun_signal', False)
+    except Exception:
+        # As a last fallback, set a toggling session value; this prevents exceptions from crashing the app
+        st.session_state['_rerun_signal'] = not st.session_state.get('_rerun_signal', False)
+
+
 #---PERIOD VALUES---#
-year = datetime.today().year
-month = datetime.today().month
-day = datetime.today().day+4
-months = list(calendar.month_name[1:])
-week_number = date(year, month, day).isocalendar()[1]
-week = Week(year, week_number)
-week_plus1 = Week(year, week_number+1)
+today = date.today()
+year, week_number_int, _ = today.isocalendar()
+week = Week(year, week_number_int)
+next_week = Week(year, week_number_int + 1)
+week_number_str = str(week_number_int)  # Standardized to a string for DB
+prev_week_date = today - timedelta(weeks=1)
+_, prev_week_number, _ = prev_week_date.isocalendar()
+prev_week_str = str(prev_week_number)
 
 
 #---DICT AND LIST INIT---#
@@ -98,13 +125,13 @@ nav_menu = option_menu(
 if nav_menu == "Current Week":
     """code block for the shopping list tab"""
    
-    st.header(f"Thursday {week.thursday()} to Wednesday {week_plus1.wednesday()}")
+    st.header(f"Thursday {week.thursday()} to Wednesday {next_week.wednesday()}")
     col1, col2 = st.columns([4,4], gap = "medium")
 
 
     with col1:
         st.caption(f"Please enter items, separated by commas")
-        with st.form("entry_form", clear_on_submit=True):
+        with st.form("shopping_entry_form", clear_on_submit=True):
                        
             for k, value in shopping_list.items():
                 st.text_input(f"{shopping_list[k]['title']}:", key=k)
@@ -112,41 +139,63 @@ if nav_menu == "Current Week":
            
             submitted = st.form_submit_button("Save shopping list items", type = "primary")    
             if submitted:
-                if db.get_shopping_list(week_number):
-                   
-                    for key in key_dict:
-                        update_dict = {}
-                        if st.session_state[key] != '':
-                                items = st.session_state[key].split(",")
-                                for item in items:
-                                    item = item.strip()
-                                update_dict[key] = items                  
-                                db.update_shopping_list(str(week_number), update_dict)
+                # Check for existing list using the string key
+                current_list_exists = db.get_shopping_list(week_number_str)
+
+                # Process and clean all inputs
+                items_to_add_by_cat = {}
+                for key in key_dict:
+                    input_items = st.session_state.get(key, '')
+                    if input_items:
+                        # Clean input: split, strip whitespace and filter out empty strings
+                        cleaned_items = [i.strip() for i in input_items.split(',') if i.strip()]
+                        if cleaned_items:
+                            items_to_add_by_cat[key] = cleaned_items
+
+                if current_list_exists:
+                    # Update existing list
+                    if items_to_add_by_cat:
+                        db.update_shopping_list(week_number_str, items_to_add_by_cat)
+                        st.success("Items added to existing shopping list!")
                 else:    
-                    period =  f"Shopping list for week from Thursday {week.thursday()} to Wednesday {week_plus1.wednesday()}"  
-                    for key, value in shopping_list.items():                
-                       
-                        if st.session_state[key] != '':
-                            items = st.session_state[key].split(",")
-                            for item in items:
-                                item = item.strip()
-                                shopping_list[key]['items'].append(item)                
-                        db.enter_shopping_list_items(week_number, period, shopping_list)      
+                    # Create new list
+                    period = f"Shopping list for week from Thursday {week.thursday()} to Wednesday {next_week.wednesday()}"  
+                    temp_shopping_list = shopping_list.copy()
+                    
+                    for key, items_list in items_to_add_by_cat.items():
+                        temp_shopping_list[key]['items'].extend(items_list)
+                        
+                    db.enter_shopping_list_items(week_number_str, period, temp_shopping_list)
+                    st.success("New shopping list created!")
+                # Rerun to clear form and update the display
+                safe_rerun()
 
 
     with col2:
-       
-        current_shopping_list = db.get_shopping_list(week_number)
-       
+        current_shopping_list = db.get_shopping_list(week_number_str)
+
         if current_shopping_list:
             st.caption("Click an item to remove it from this weeks list")
-           
+
             for k, value in current_shopping_list["shopping_list"].items():
                 for item in value["items"]:
-                    st.button(label = item, key =f"{item}{str(uuid.uuid4())[:8]}", on_click=db.remove_item_shopping_list, args= (str(week_number), k, item))
-               
+                    st.button(
+                        label=item,
+                        key=f"{item}{str(uuid.uuid4())[:8]}",
+                        on_click=db.remove_item_shopping_list,
+                        args=(week_number_str, k, item),
+                    )
+
+            # Offer a single button to copy last week's list (outside the per-item loop)
+            if st.button("Copy last week's list", key="copy_last_week"):
+                    if db.copy_shopping_list(prev_week_str, week_number_str):
+                        st.success("Copied last week's shopping list to this week!")
+                        safe_rerun()
+
         else:
-            st.subheader(f"You have not created a shopping list yet for week from Thursday {week.thursday()} to Wednesday {week_plus1.wednesday()}")
+            st.subheader(
+                f"You have not created a shopping list yet for week from Thursday {week.thursday()} to Wednesday {next_week.wednesday()}"
+            )
 
 
 #---RECIPES TAB---#            
@@ -165,19 +214,39 @@ if nav_menu == "Weekly recipes":
             for recipe in db.get_recipe_status():
                 with st.expander(recipe["key"]):
                     "---"
-                    for ingredient in recipe["ingredients"]:
+                    for ingredient in recipe.get("ingredients", []):
                         st.write(ingredient)
                     '---'
-                    for instruction in recipe["instructions"]:
+                    for instruction in recipe.get("instructions", []):
                         st.write(instruction)
                     '---'
-                    st.button(label = "Remove recipe from current week",key = f'{recipe["key"]}t', on_click=db.update_recipe_status, args=(recipe["key"],))
-                    st.button(label = "Add ingredients to shopping list", key = f'{recipe["key"]}a', on_click=db.add_ingredients_to_shopping_list , args=(recipe["key"], str(week_number)),type = "primary")
+                    st.button(
+                        label="Remove recipe from current week",
+                        key=f'{recipe["key"]}t',
+                        on_click=db.update_recipe_status,
+                        args=(recipe["key"],),
+                    )
+                    # NEW FEATURE: Category Selection for Ingredients
+                    category_keys = list(shopping_list.keys())
+                    selected_category = st.selectbox(
+                        "Add ingredients to this category:",
+                        options=category_keys,
+                        format_func=lambda x: shopping_list[x]['title'],
+                        key=f'{recipe["key"]}_category',
+                    )
+
+                    st.button(
+                        label="Add ingredients to shopping list",
+                        key=f'{recipe["key"]}a',
+                        on_click=db.add_ingredients_to_shopping_list,
+                        args=(recipe["key"], week_number_str, selected_category),
+                        type="primary",
+                    )
        
        
     with col2:
         st.subheader("Enter new recipe")
-        with st.form("entry_form", clear_on_submit=True):
+        with st.form("recipe_entry_form", clear_on_submit=True):
                        
             st.text_input("Recipe Name:", key="name")
             "---"
@@ -194,15 +263,16 @@ if nav_menu == "Weekly recipes":
                
                 recipe_name = st.session_state["name"].title()
                 #---
-                recipe_ingredients = st.session_state["ingredients"].split(",")
-                recipe_ingredients = [f"- {i.strip()}" for i in recipe_ingredients]
+                recipe_ingredients = [f"- {i.strip()}" for i in st.session_state["ingredients"].split(",") if i.strip()]
                 #---
-                recipe_instructions = st.session_state["instructions"].split(",")
+                recipe_instructions = [i.strip() for i in st.session_state["instructions"].split(",") if i.strip()]
                 for counter, instruction in enumerate(recipe_instructions, 1):
                     print(f"{counter}. {instruction.strip().capitalize()}")
                     recipe_instructions[counter-1] = f"{counter}. {instruction.strip().capitalize()}"
                 #---
                 db.enter_recipe(recipe_name, recipe_ingredients, recipe_instructions)
+                st.success("Recipe saved!")
+                safe_rerun()
                
            
            

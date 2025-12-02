@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.egg
+*.egg-info/
+*.manifest
+.created.lock
+
+# Environments
+.env
+.venv/
+venv/
+
+# Streamlit secrets
+.streamlit/secrets.toml
+.streamlit/.generated/
+
+# Node / web
+node_modules/
+
+# macOS
+.DS_Store
+
+# IDEs
+.vscode/
+.idea/
+
+# Cache and logs
+.cache/
+logs/
+
+# Deta cache
+.cache/deta/
+
+# Other
+pip-log.txt
+
